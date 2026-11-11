@@ -12,6 +12,13 @@ async def _chat_text(model, messages, **options):
         async with aclosing(stream):
             async for chunk in stream:
                 chunks.append(chunk.message.content or "")
+                if chunk.done and options.get("format") and chunk.eval_duration is not None:
+                    print(
+                        f"Ollama review time | load {(chunk.load_duration or 0) / 1e9:.1f}s"
+                        f" | read prompt {(chunk.prompt_eval_duration or 0) / 1e9:.1f}s"
+                        f" | generate {chunk.eval_duration / 1e9:.1f}s"
+                        f" ({chunk.eval_count} output tokens)"
+                    )
         return "".join(chunks)
 
 
@@ -70,15 +77,14 @@ SERVER TRUST AND REASONING
   an own-character exploit into control over other players without evidence.
 - Trace omitted arguments as nil. Describe resulting assignment/type errors as
   runtime bugs, not automatic proof of a server-wide crash or denial of service.
-  Keep incidental bugs separate from the main security cause; mention them in
-  system_overview unless an attacker-controlled security impact is demonstrated.
+  Include incidental bugs only when the source demonstrates a security impact.
 - For example, if a server assigns a remote argument directly to Health and
   MaxHealth, the issue is server trust in a client-chosen outcome. Adding only
   client validation or a server numeric clamp does not prevent unauthorized
   repeated healing. Recommend a request for an action whose eligibility, amount,
   and repeat limits are decided by the server. Apply this example ONLY when the
   supplied code contains this behavior; do not invent health findings elsewhere.
-- Before returning, check summary, explanation, and recommendation agree about
+- Before returning, check the explanation and recommendation agree about
   the root cause, affected player/state, and server-side fix. State actual impact
   supported by code, distinguish assumptions, and avoid blaming client-side gaps.
 
@@ -89,47 +95,18 @@ ACCURACY RULES
   Do not assume clients can call arbitrary server functions or edit server state.
 - A ModuleScript's class alone does not establish which side executes it.
 - Do not invent scripts, remote connections, defenses, API behavior, or evidence.
-  Unresolved dynamic requires, missing modules, object hierarchy, runtime state,
-  and unknown game rules belong in limitations or open_questions.
-- Include only evidence-backed potential vulnerabilities in findings. Put
-  speculative concerns in open_questions. Merge findings with the same root cause.
-- Severity describes plausible impact and required access: high for major
-  unauthorized economy/progression/control changes, medium for bounded abuse,
-  low for limited impact. Confidence describes evidence strength, not severity.
+  Mention relevant uncertainty briefly in the finding's explanation.
+- Include evidence-backed findings only. Merge findings with the same root cause.
+- Confidence describes the strength of the evidence.
 - Quote exact short source excerpts and exact supplied paths. Include all
   relevant scripts in the interaction chain. Do not fabricate line numbers.
 - Provide a practical server-side fix at the correct trust boundary and a safe
   validation test for a developer-owned test place, including legitimate behavior
   that must still work. Do not claim the test was executed.
-- An empty findings list is valid. Say 'No supported issues identified in the
-  supplied code', never claim the game is secure or all exploits are ruled out.
-- State coverage limitations. Do not claim access to files or runtime objects
-  beyond the submitted snapshot, or that the entire game was tested.
-
-Return ONLY a JSON object with this structure:
-{
-  "summary": "Brief system-level assessment",
-  "system_overview": "How the supplied scripts interact and where trust changes",
-  "findings": [
-    {
-      "title": "Specific issue",
-      "severity": "high, medium, or low",
-      "confidence": "high, medium, or low",
-      "status": "potential_issue",
-      "scripts": ["exact supplied path"],
-      "evidence": [{"path": "exact supplied path", "excerpt": "exact code"}],
-      "flow": [{"description": "One step in the interaction", "scripts": ["exact supplied path responsible for this step"]}],
-      "preconditions": "Required access, state, and assumptions",
-      "explanation": "Why the existing defenses permit this path",
-      "impact": "Concrete plausible outcome",
-      "recommendation": "Where and how to fix it",
-      "validation_test": "Controlled test and expected secure result"
-    }
-  ],
-  "limitations": ["Missing context or unresolved dependencies"],
-  "open_questions": ["Questions needed to assess uncertain concerns"]
-}
-Use real values, not the explanatory placeholders above.
+Return a JSON object containing findings. Return {"findings": []} when none are supported.
+For each finding, give a short title, confidence, affected script paths, exact source
+evidence, and the flow through the scripts. Explain the cause and impact together
+in one or two sentences. Give one concise recommendation and one validation test.
 For each flow step, list only exact supplied script paths responsible for that step.
 Use an empty scripts list for an event-only step or unresolved code; never invent a path.
 """
@@ -139,9 +116,7 @@ Use an empty scripts list for an event-only step or unresolved code; never inven
     text_list = {"type": "array", "items": text_field}
     finding_fields = {
         "title": text_field,
-        "severity": {"type": "string", "enum": ["high", "medium", "low"]},
         "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
-        "status": {"type": "string", "enum": ["potential_issue"]},
         "scripts": text_list,
         "evidence": {
             "type": "array",
@@ -161,17 +136,13 @@ Use an empty scripts list for an event-only step or unresolved code; never inven
                 "additionalProperties": False,
             },
         },
-        "preconditions": text_field,
         "explanation": text_field,
-        "impact": text_field,
         "recommendation": text_field,
         "validation_test": text_field,
     }
     report_schema = {
         "type": "object",
         "properties": {
-            "summary": text_field,
-            "system_overview": text_field,
             "findings": {
                 "type": "array",
                 "items": {
@@ -181,21 +152,19 @@ Use an empty scripts list for an event-only step or unresolved code; never inven
                     "additionalProperties": False,
                 },
             },
-            "limitations": text_list,
-            "open_questions": text_list,
         },
-        "required": ["summary", "system_overview", "findings", "limitations", "open_questions"],
+        "required": ["findings"],
         "additionalProperties": False,
     }
 
     response = await _chat_text(
         model=model,
         messages=[
-            {"role": "system", "content": instructions + "\nRequired JSON schema:\n" + json.dumps(report_schema)},
+            {"role": "system", "content": instructions},
             {"role": "user", "content": json.dumps({"scripts": scripts})},
         ],
         format=report_schema,
-        options={"temperature": 0},
+        options={"temperature": 0.1},
     )
 
     # Turn the model's JSON text into a dictionary Flask can return.
@@ -203,9 +172,6 @@ Use an empty scripts list for an event-only step or unresolved code; never inven
 
     if not isinstance(report, dict):
         raise ValueError("AI report must be a JSON object.")
-
-    if not isinstance(report.get("summary"), str):
-        raise ValueError("AI report is missing a valid summary.")
 
     if not isinstance(report.get("findings"), list):
         raise ValueError("AI report is missing a valid findings list.")
