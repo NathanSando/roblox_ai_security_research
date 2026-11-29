@@ -4,7 +4,7 @@ import uuid
 from threading import Thread, Lock
 
 from flask import Blueprint, request
-from backend.ai_client import ollama_review
+from backend.ai_client import ollama_review, ollama_monitoring_plan
 
 logger = logging.getLogger(__name__)
 scan_bp = Blueprint("script_scanning", __name__)
@@ -25,8 +25,12 @@ def scan_scripts():
     if not isinstance(scripts, list):
         return {"error": "'scripts' must be a list."}, 400
 
+    mode = data.get("mode", "scripts")
+    if mode not in ("scripts", "monitoring"):
+        return {"error": "Unknown scan mode."}, 400
+
     scan_id = str(uuid.uuid4())
-    job = {"id": scan_id, "cancelled": False, "loop": None, "task": None}
+    job = {"id": scan_id, "cancelled": False, "loop": None, "task": None, "mode": mode}
     with scan_lock:
         if active_scan is not None:
             return {"error": "A scan is running or stopping. Please wait before starting another."}, 409
@@ -50,7 +54,8 @@ async def run_review(scripts, job):
         if job["cancelled"]:
             raise asyncio.CancelledError
         job["loop"] = asyncio.get_running_loop()
-        job["task"] = asyncio.create_task(ollama_review(scripts))
+        review = ollama_monitoring_plan if job["mode"] == "monitoring" else ollama_review
+        job["task"] = asyncio.create_task(review(scripts))
     try:
         return await job["task"]
     finally:

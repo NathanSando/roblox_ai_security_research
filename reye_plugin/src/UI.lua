@@ -5,9 +5,11 @@ local RunService = game:GetService("RunService")
 local ScriptScanner = require(script.Parent.ScriptScanner)
 local AnalysisClient = require(script.Parent.AnalysisClient)
 local ResultsUI = require(script.Parent.ResultsUI)
+local MonitoringResultsUI = require(script.Parent.MonitoringResultsUI)
 
 function UI.create(plugin)
     local results = ResultsUI.create(plugin)
+    local monitoringResults = MonitoringResultsUI.create(plugin)
     local settings = DockWidgetPluginGuiInfo.new(
         Enum.InitialDockState.Right,
         false, false,
@@ -185,20 +187,54 @@ function UI.create(plugin)
         end
     end)
 
-    scan.Activated:Connect(function()
+    local monitoringContent
+    local scanMonitoring
+    local monitoringStripe
+    local reopenMonitoring
+    local queuedMode
+    local requestedMode
+    local confirmation = label("Monitoring and script review use CPU/GPU resources and may slow Studio and your game. Continue with a normal script review? Any monitoring analysis in progress will be cancelled first.", 10, reviewContent)
+    confirmation.Visible = false
+    local confirm = reopen:Clone()
+    confirm.Text = "Continue with Script Review"
+    confirm.LayoutOrder = 11
+    confirm.Visible = false
+    confirm.Parent = reviewContent
+    local dismiss = reopen:Clone()
+    dismiss.Text = "Keep Monitoring"
+    dismiss.LayoutOrder = 12
+    dismiss.Visible = false
+    dismiss.Parent = reviewContent
+    local function showConfirmation(visible)
+        if not visible then requestedMode = nil end
+        confirmation.Visible = visible
+        confirm.Visible = visible
+        dismiss.Visible = visible
+    end
+    dismiss.Activated:Connect(function() showConfirmation(false) end)
+
+    local runScan
+    runScan = function(mode, waitForSlot)
 
         if isScanning == true then
             return
         end
 
         isScanning = true
-        activeScan = {}
+        activeScan = {mode = mode, waitForSlot = waitForSlot}
+        local host = mode == "monitoring" and monitoringContent or reviewContent
+        local progressButton = mode == "monitoring" and scanMonitoring or scan
+        local progressStripe = mode == "monitoring" and monitoringStripe or scanStripe
+        local progressText = "Reviewing scripts"
+        status.Parent = host
+        elapsed.Parent = host
+        cancel.Parent = host
         cancel.Visible = true
         cancel.Text = "Cancel Scan"
-        scan.Text = "Reviewing scripts"
-        scanStripe.BackgroundColor3 = Color3.fromRGB(255, 110, 110)
-        scan.TextColor3 = scanStripe.BackgroundColor3
-        scan.AutoButtonColor = false
+        progressButton.Text = progressText
+        progressStripe.BackgroundColor3 = Color3.fromRGB(255, 110, 110)
+        progressButton.TextColor3 = progressStripe.BackgroundColor3
+        progressButton.AutoButtonColor = false
         status.Visible = false
         local startedAt = os.clock()
         elapsed.Visible = true
@@ -212,17 +248,17 @@ function UI.create(plugin)
 
             -- Cycle zero to three dots while gently pulsing the red stripe.
             local dots = string.rep(".", math.floor(seconds * 2) % 4)
-            scan.Text = (activeScan.cancelRequested and "Stopping scan" or "Reviewing scripts") .. dots
+            progressButton.Text = (activeScan.cancelRequested and "Stopping scan" or progressText) .. dots
             cancel.Text = activeScan.cancelRequested and "Cancelling..." or "Cancel Scan"
             if activeScan.cancelError then
                 status.Visible = true
                 status.Text = activeScan.cancelError .. ". Review is still active; you can retry cancellation."
             end
             local blend = (1 - math.cos(seconds * math.pi * 2 / 3)) / 2
-            scanStripe.BackgroundColor3 = Color3.fromRGB(220, 80, 80):Lerp(
+            progressStripe.BackgroundColor3 = Color3.fromRGB(220, 80, 80):Lerp(
                 Color3.fromRGB(255, 145, 145), blend
             )
-            scan.TextColor3 = scanStripe.BackgroundColor3
+            progressButton.TextColor3 = progressStripe.BackgroundColor3
         end)
 
         -- Monitor the function that sends and retrieves.
@@ -230,13 +266,13 @@ function UI.create(plugin)
             local scripts = ScriptScanner.Scan()
 
             -- If no scripts are returned then return.
-            if #scripts == 0 then
+            if #scripts == 0 and mode == "scripts" then
                 status.Text = "No scripts found."
                 return
             end
 
             -- Convert the script table to JSON.
-            local json = AnalysisClient.toJSON(scripts)
+            local json = AnalysisClient.toJSON(scripts, mode)
 
             -- Send the JSON to the AI and get the report.
             local report, outcome = AnalysisClient.getFindings(json, activeScan)
@@ -244,9 +280,15 @@ function UI.create(plugin)
                 status.Text = "Review cancelled."
                 return
             end
-            results.show(report)
-            reopen.Visible = true
-            status.Text = "Review complete. See Reye Results."
+            if mode == "monitoring" then
+                monitoringResults.show(report)
+                reopenMonitoring.Visible = true
+                status.Text = "Plan ready. See Reye Monitoring Plan."
+            else
+                results.show(report)
+                reopen.Visible = true
+                status.Text = "Review complete. See Reye Results."
+            end
 
         end)
 
@@ -265,20 +307,86 @@ function UI.create(plugin)
         activeScan = nil
         cancel.Visible = false
         scan.Text = "Review Scripts"
-        scanStripe.BackgroundColor3 = Color3.fromRGB(95, 205, 130)
-        scan.TextColor3 = scanStripe.BackgroundColor3
-        scan.AutoButtonColor = true
+        scanMonitoring.Text = "Scan Scripts"
+        progressStripe.BackgroundColor3 = Color3.fromRGB(95, 205, 130)
+        progressButton.TextColor3 = progressStripe.BackgroundColor3
+        progressButton.AutoButtonColor = true
 
         if not success then
             status.Text = "Review failed: " .. tostring(errorMessage)
             warn(errorMessage)
         end
 
+        showConfirmation(false)
+        if queuedMode then
+            local nextMode = queuedMode
+            queuedMode = nil
+            task.defer(runScan, nextMode, true)
+        end
+    end
 
+    local function requestScan(mode)
+        if not isScanning then
+            showConfirmation(false)
+            runScan(mode)
+        elseif activeScan.mode ~= mode then
+            requestedMode = mode
+            local host = mode == "monitoring" and monitoringContent or reviewContent
+            confirmation.Parent = host
+            confirm.Parent = host
+            dismiss.Parent = host
+            local name = mode == "monitoring" and "Player Monitoring" or "Script Review"
+            confirmation.Text = "AI scans use CPU/GPU resources and may slow Studio and your game. Switch to " .. name .. "? The current scan will be cancelled first."
+            confirm.Text = "Switch to " .. name
+            dismiss.Text = "Keep Current Scan"
+            showConfirmation(true)
+        end
+    end
+    scan.Activated:Connect(function()
+        requestScan("scripts")
+    end)
+    confirm.Activated:Connect(function()
+        local mode = requestedMode
+        showConfirmation(false)
+        if not mode then return end
+        if isScanning and activeScan.mode ~= mode then
+            queuedMode = mode
+            AnalysisClient.cancelScan(activeScan)
+        elseif not isScanning then
+            runScan(mode, true)
+        end
     end)
 
-    local monitoringContent = dropdown("Player Monitoring", 9)
-    label("Optional module that is coming later. Nothing is installed in your game.", 10, monitoringContent)
+    monitoringContent = dropdown("Player Monitoring", 9)
+    label("Scan your game's scripts to plan player monitoring. Track position, rotation, and health, plus additional values the AI identifies as important for your game.", 1, monitoringContent)
+
+    scanMonitoring = Instance.new("TextButton")
+    scanMonitoring.Name = "ScanMonitoringScripts"
+    scanMonitoring.Size = UDim2.new(1, 0, 0, 44)
+    scanMonitoring.BackgroundColor3 = Color3.fromRGB(36, 38, 41)
+    scanMonitoring.BorderSizePixel = 0
+    scanMonitoring.Text = "Scan Scripts"
+    scanMonitoring.TextColor3 = Color3.fromRGB(95, 205, 130)
+    scanMonitoring.TextSize = 16
+    scanMonitoring.Font = Enum.Font.GothamBold
+    scanMonitoring.TextWrapped = true
+    scanMonitoring.LayoutOrder = 2
+    scanMonitoring.Parent = monitoringContent
+    local insertCorner = Instance.new("UICorner")
+    insertCorner.CornerRadius = UDim.new(0, 8)
+    insertCorner.Parent = scanMonitoring
+    reopenMonitoring = reopen:Clone()
+    reopenMonitoring.Name = "OpenMonitoringPlan"
+    reopenMonitoring.Text = "Open Last Monitoring Plan"
+    reopenMonitoring.LayoutOrder = 3
+    reopenMonitoring.Visible = false
+    reopenMonitoring.Parent = monitoringContent
+    reopenMonitoring.Activated:Connect(monitoringResults.open)
+    monitoringStripe = scanStripe:Clone()
+    monitoringStripe.Parent = scanMonitoring
+    scanMonitoring.Activated:Connect(function()
+        requestScan("monitoring")
+    end)
 
     return panel
 

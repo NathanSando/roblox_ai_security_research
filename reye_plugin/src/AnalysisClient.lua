@@ -3,8 +3,8 @@ local AnalysisClient = {}
 local HttpService = game:GetService("HttpService")
 
 -- Convert scripts into a JSON here.
-function AnalysisClient.toJSON(scripts)
-    return HttpService:JSONEncode({scripts = scripts})
+function AnalysisClient.toJSON(scripts, mode)
+    return HttpService:JSONEncode({scripts = scripts, mode = mode or "scripts"})
 end
 
 -- Removes scans from backend using the ID.
@@ -47,8 +47,14 @@ end
 function AnalysisClient.getFindings(json, scan)
     scan = scan or {}
 
+    local response
+    local waitingSince = os.clock()
+    repeat
+        if scan.cancelRequested then
+            return nil, "cancelled"
+        end
     -- Make a request to get the report.
-    local response = HttpService:RequestAsync({
+        response = HttpService:RequestAsync({
         Url = "http://127.0.0.1:5000/scan",
         Method = "POST",
         Headers = {
@@ -57,8 +63,17 @@ function AnalysisClient.getFindings(json, scan)
         Body = json
     })
 
+        if response.StatusCode ~= 409 or not scan.waitForSlot then
+            break
+        end
+        if os.clock() - waitingSince >= 15 then
+            break
+        end
+        task.wait(0.5)
+    until false
+
     if not response.Success then
-        error("Could not start scan: " .. response.StatusCode)
+        error("Could not start scan: " .. response.StatusCode .. " " .. response.Body)
     end
 
     local data = HttpService:JSONDecode(response.Body)
