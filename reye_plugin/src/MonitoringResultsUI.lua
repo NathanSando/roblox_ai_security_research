@@ -7,6 +7,8 @@ local colors = {
     selected = Color3.fromRGB(57, 60, 64),
     text = Color3.fromRGB(212, 233, 232),
     accent = Color3.fromRGB(151, 172, 223),
+    included = Color3.fromRGB(95, 205, 130),
+    excluded = Color3.fromRGB(255, 110, 110),
 }
 
 -- Each column scrolls independently, including long reports and code excerpts.
@@ -78,13 +80,14 @@ local function textBlock(item)
     corner.Parent = item
 end
 
-function MonitoringResultsUI.create(plugin)
+function MonitoringResultsUI.create(plugin, generateCode)
     local settings = DockWidgetPluginGuiInfo.new(Enum.InitialDockState.Float, false, true, 850, 600, 600, 360)
     local panel = plugin:CreateDockWidgetPluginGuiAsync("ReyeMonitoringResults", settings)
     panel.Title = "Reye Monitoring Plan"
     local list = column(panel, UDim2.fromScale(0, 0), UDim2.new(0.35, 0, 1, 0))
     local details = column(panel, UDim2.fromScale(0.35, 0), UDim2.new(0.65, 0, 1, 0))
     local selected
+    local generating = false
 
     local function heading(parent, value)
         local item = text(parent, value, colors.accent)
@@ -133,7 +136,7 @@ function MonitoringResultsUI.create(plugin)
     end
 
     local results = {}
-    function results.show(report)
+    function results.show(report, scripts)
         clear(list)
         clear(details)
         selected = nil
@@ -143,7 +146,9 @@ function MonitoringResultsUI.create(plugin)
             {name = "Rotation", reason = "Record orientation alongside movement. Interpret changes using the game's controls and camera behavior.", source = "Player character's HumanoidRootPart.CFrame orientation", scripts = {}},
             {name = "Health", reason = "Compare health changes with damage, healing, and respawn events.", source = "Player character's Humanoid.Health", scripts = {}},
         }
-        local function addValue(value, isDefault)
+        local selectedValues = {}
+        for index in ipairs(report.values) do selectedValues[index] = true end
+        local function addValue(value, isDefault, index)
             local item
             item = button(list, value.name, function()
                 local previous = selected
@@ -161,18 +166,75 @@ function MonitoringResultsUI.create(plugin)
                 if not isDefault then
                     section("DATA SOURCE", value.source)
                     section("RELATED SCRIPTS", table.concat(value.scripts, "\n"))
+                    local toggle
+                    toggle = button(details, selectedValues[index] and "Included - click to exclude" or "Excluded - click to include", function()
+                        selectedValues[index] = not selectedValues[index]
+                        toggle.TextColor3 = selectedValues[index] and colors.included or colors.excluded
+                        toggle.Text = selectedValues[index] and "Included - click to exclude" or "Excluded - click to include"
+                        item.Text = (selectedValues[index] and "" or "[Excluded] ") .. value.name
+                    end)
+                    toggle.TextColor3 = selectedValues[index] and colors.included or colors.excluded
                 end
             end)
         end
         for _, value in ipairs(values) do addValue(value, true) end
         heading(list, "AI SUGGESTIONS (" .. #report.values .. ")")
-        for _, value in ipairs(report.values) do addValue(value) end
+        for index, value in ipairs(report.values) do addValue(value, false, index) end
         if #report.values == 0 then text(list, "No additional values identified.") end
+        heading(list, "MOVEMENT LIMITS")
+        text(list, "Starting values only: adjust for your game. Limits must be exceeded continuously. Speeds are averaged between samples; fast full spins can be missed.")
+        local function numberInput(title, default)
+            text(list, title)
+            local input = Instance.new("TextBox")
+            input.Size = UDim2.new(1, 0, 0, 44)
+            input.BackgroundColor3 = colors.card
+            input.BorderSizePixel = 0
+            input.TextColor3 = colors.text
+            input.Font = Enum.Font.Gotham
+            input.TextSize = 16
+            input.Text = tostring(default)
+            input.ClearTextOnFocus = false
+            input.LayoutOrder = #list:GetChildren()
+            input.Parent = list
+            local corner = Instance.new("UICorner")
+            corner.CornerRadius = UDim.new(0, 6)
+            corner.Parent = input
+            return input
+        end
+        local speedInput = numberInput("Maximum speed (studs/second)", 30)
+        local rotationInput = numberInput("Maximum rotation speed (degrees/second)", 45)
+        local durationInput = numberInput("Violation duration (seconds, up to 120)", 4)
         local feedback = text(list, "")
         feedback.Visible = false
-        button(list, "Insert Monitoring Scripts", function()
-            feedback.Text = "Script installation is not connected yet."
+        local insertButton
+        insertButton = button(list, "Insert Monitoring Scripts", function()
+            if generating then return end
+            local limits = {max_speed = tonumber(speedInput.Text), max_rotation_speed = tonumber(rotationInput.Text), duration = tonumber(durationInput.Text)}
+            local function positive(value)
+                return value and value > 0 and value < math.huge
+            end
+            if not positive(limits.max_speed) or not positive(limits.max_rotation_speed)
+                or not positive(limits.duration) or limits.duration > 120 then
+                feedback.Text = "Enter positive numbers for all limits. Duration must be at most 120 seconds."
+                feedback.Visible = true
+                return
+            end
+            generating = true
+            insertButton.Active = false
+            insertButton.AutoButtonColor = false
+            insertButton.Text = "Generating script..."
+            local plan = {values = {}, limits = limits}
+            for index, value in ipairs(report.values) do
+                if selectedValues[index] then table.insert(plan.values, value) end
+            end
+            feedback.Text = "Generating a script preview. Progress and cancellation are available in the main Reye panel."
             feedback.Visible = true
+            local ok, message = pcall(generateCode, plan, scripts)
+            generating = false
+            insertButton.Active = true
+            insertButton.AutoButtonColor = true
+            insertButton.Text = "Insert Monitoring Scripts"
+            feedback.Text = ok and "See the main Reye panel for the generation result." or tostring(message)
         end)
         prompt()
         panel.Enabled = true

@@ -181,11 +181,15 @@ Use an empty scripts list for an event-only step or unresolved code; never inven
 
 async def ollama_monitoring_plan(scripts: list, model: str = "qwen2.5-coder:7b"):
     """Identify telemetry supported by the supplied game scripts."""
+    paths = sorted({script["path"] for script in scripts
+                    if isinstance(script, dict) and isinstance(script.get("path"), str) and script["path"]})
+    if not paths:
+        return {"values": []}
     fields = {
         "name": {"type": "string"},
         "reason": {"type": "string"},
         "source": {"type": "string"},
-        "scripts": {"type": "array", "items": {"type": "string"}},
+        "scripts": {"type": "array", "minItems": 1, "items": {"type": "string", "enum": paths}},
     }
     schema = {
         "type": "object",
@@ -204,6 +208,9 @@ repeat these defaults. Return only additional values supported by the source,
 such as currency, level, inventory counts, rewards, or cooldown state.
 For each value give a short name, why changes matter, its server-side data source
 or access path, and exact supplied script paths demonstrating that value.
+The scripts field must contain complete path strings copied from the supplied
+path fields. Do not use short names, append member names, or add a game. prefix.
+Omit a proposed value if no supplied script supports it.
 Describe inaccessible local/module state as requiring instrumentation. Never
 invent a property, path, or variable. An empty values list is valid.
 Consider before/after values, timestamps, respawns and legitimate game actions.
@@ -222,11 +229,10 @@ Do not generate executable code or claim that monitoring has been installed.
     report = json.loads(response)
     if not isinstance(report, dict) or not isinstance(report.get("values"), list):
         raise ValueError("AI monitoring plan is missing a valid values list.")
-    paths = {script.get("path") for script in scripts if isinstance(script, dict)}
     for value in report["values"]:
         if not isinstance(value, dict) or any(not isinstance(value.get(key), str) for key in ("name", "reason", "source")):
             raise ValueError("AI monitoring plan contains an invalid value.")
         references = value.get("scripts")
         if not isinstance(references, list) or not references or any(not isinstance(path, str) or path not in paths for path in references):
-            raise ValueError("AI monitoring plan references an unknown script.")
+            raise ValueError(f"AI monitoring plan has invalid script references for {value['name']!r}: {references!r}. Expected paths from the current scan.")
     return report

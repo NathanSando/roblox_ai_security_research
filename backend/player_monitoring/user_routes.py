@@ -17,7 +17,6 @@ def get_users():
                 "roblox_id": user.roblox_id,
                 "name": user.name,
                 "id": user.id,
-                "is_admin": user.is_admin,
                 "is_sus": user.is_sus
             }
             for user in users
@@ -53,36 +52,6 @@ def delete_user():
                 "id": user.id
             }
             for user in users
-        ]
-    }, 200
-
-# Marks player as an admin.
-@users_bp.route("/users/admin", methods=["POST"])
-def add_admin():
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict) or data.get("id") is None:
-        return {"error": "ID is missing."}, 400
-
-    user_id = data["id"]
-
-    if type(user_id) is not int or user_id <= 0:
-        return {"error": "ID must be a positive integer."}, 400
-
-    user = db.session.get(User, user_id)
-    if not user:
-        return {"error": "User is missing or does not exist."}, 404
-
-    user.is_admin = True
-    db.session.commit()
-
-    return {
-        "message": "User successfully given admin permissions.",
-        "user": [
-            {
-                "user": user.name,
-                "id": user.id,
-                "is_admin": user.is_admin
-            }
         ]
     }, 200
 

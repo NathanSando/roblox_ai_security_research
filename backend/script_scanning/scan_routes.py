@@ -5,6 +5,8 @@ from threading import Thread, Lock
 
 from flask import Blueprint, request
 from backend.ai_client import ollama_review, ollama_monitoring_plan
+from backend.player_monitoring.script_generation import generate_monitoring_script
+from backend.player_monitoring.thresholds import validate_limits
 
 logger = logging.getLogger(__name__)
 scan_bp = Blueprint("script_scanning", __name__)
@@ -26,11 +28,29 @@ def scan_scripts():
         return {"error": "'scripts' must be a list."}, 400
 
     mode = data.get("mode", "scripts")
-    if mode not in ("scripts", "monitoring"):
+    if mode not in ("scripts", "monitoring", "monitoring_code"):
         return {"error": "Unknown scan mode."}, 400
 
+    plan = data.get("plan")
+    if mode == "monitoring_code":
+        if not isinstance(plan, dict) or not isinstance(plan.get("values"), list):
+            return {"error": "A monitoring plan is required."}, 400
+        if len(plan["values"]) > 50:
+            return {"error": "Select at most 50 additional values."}, 400
+        try:
+            validate_limits(plan.get("limits"))
+        except ValueError as error:
+            return {"error": str(error)}, 400
+        names = []
+        for value in plan["values"]:
+            if not isinstance(value, dict) or not isinstance(value.get("name"), str) or not value["name"].strip():
+                return {"error": "Each planned value needs a name."}, 400
+            names.append(value["name"])
+        if len(names) != len(set(names)):
+            return {"error": "Planned values must have unique names."}, 400
+
     scan_id = str(uuid.uuid4())
-    job = {"id": scan_id, "cancelled": False, "loop": None, "task": None, "mode": mode}
+    job = {"id": scan_id, "cancelled": False, "loop": None, "task": None, "mode": mode, "plan": plan}
     with scan_lock:
         if active_scan is not None:
             return {"error": "A scan is running or stopping. Please wait before starting another."}, 409
@@ -54,8 +74,13 @@ async def run_review(scripts, job):
         if job["cancelled"]:
             raise asyncio.CancelledError
         job["loop"] = asyncio.get_running_loop()
-        review = ollama_monitoring_plan if job["mode"] == "monitoring" else ollama_review
-        job["task"] = asyncio.create_task(review(scripts))
+        if job["mode"] == "monitoring_code":
+            review = generate_monitoring_script(scripts, job["plan"])
+        elif job["mode"] == "monitoring":
+            review = ollama_monitoring_plan(scripts)
+        else:
+            review = ollama_review(scripts)
+        job["task"] = asyncio.create_task(review)
     try:
         return await job["task"]
     finally:

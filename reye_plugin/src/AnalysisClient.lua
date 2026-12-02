@@ -3,8 +3,8 @@ local AnalysisClient = {}
 local HttpService = game:GetService("HttpService")
 
 -- Convert scripts into a JSON here.
-function AnalysisClient.toJSON(scripts, mode)
-    return HttpService:JSONEncode({scripts = scripts, mode = mode or "scripts"})
+function AnalysisClient.toJSON(scripts, mode, plan)
+    return HttpService:JSONEncode({scripts = scripts, mode = mode or "scripts", plan = plan})
 end
 
 -- Removes scans from backend using the ID.

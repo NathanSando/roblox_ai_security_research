@@ -6,10 +6,16 @@ local ScriptScanner = require(script.Parent.ScriptScanner)
 local AnalysisClient = require(script.Parent.AnalysisClient)
 local ResultsUI = require(script.Parent.ResultsUI)
 local MonitoringResultsUI = require(script.Parent.MonitoringResultsUI)
+local MonitoringInstaller = require(script.Parent.MonitoringInstaller)
 
 function UI.create(plugin)
     local results = ResultsUI.create(plugin)
-    local monitoringResults = MonitoringResultsUI.create(plugin)
+    local runScan
+    local generateCode
+    local preview = MonitoringInstaller.create(plugin)
+    local monitoringResults = MonitoringResultsUI.create(plugin, function(plan, scripts)
+        generateCode(plan, scripts)
+    end)
     local settings = DockWidgetPluginGuiInfo.new(
         Enum.InitialDockState.Right,
         false, false,
@@ -213,19 +219,18 @@ function UI.create(plugin)
     end
     dismiss.Activated:Connect(function() showConfirmation(false) end)
 
-    local runScan
-    runScan = function(mode, waitForSlot)
+    runScan = function(mode, waitForSlot, generation)
 
         if isScanning == true then
             return
         end
 
         isScanning = true
-        activeScan = {mode = mode, waitForSlot = waitForSlot}
-        local host = mode == "monitoring" and monitoringContent or reviewContent
-        local progressButton = mode == "monitoring" and scanMonitoring or scan
-        local progressStripe = mode == "monitoring" and monitoringStripe or scanStripe
-        local progressText = "Reviewing scripts"
+        activeScan = {mode = mode == "monitoring_code" and "monitoring" or mode, waitForSlot = waitForSlot}
+        local host = mode ~= "scripts" and monitoringContent or reviewContent
+        local progressButton = mode ~= "scripts" and scanMonitoring or scan
+        local progressStripe = mode ~= "scripts" and monitoringStripe or scanStripe
+        local progressText = mode == "monitoring_code" and "Generating script" or "Reviewing scripts"
         status.Parent = host
         elapsed.Parent = host
         cancel.Parent = host
@@ -263,7 +268,7 @@ function UI.create(plugin)
 
         -- Monitor the function that sends and retrieves.
         local success, errorMessage = pcall(function()
-            local scripts = ScriptScanner.Scan()
+            local scripts = generation and generation.scripts or ScriptScanner.Scan()
 
             -- If no scripts are returned then return.
             if #scripts == 0 and mode == "scripts" then
@@ -272,7 +277,7 @@ function UI.create(plugin)
             end
 
             -- Convert the script table to JSON.
-            local json = AnalysisClient.toJSON(scripts, mode)
+            local json = AnalysisClient.toJSON(scripts, mode, generation and generation.plan)
 
             -- Send the JSON to the AI and get the report.
             local report, outcome = AnalysisClient.getFindings(json, activeScan)
@@ -280,8 +285,11 @@ function UI.create(plugin)
                 status.Text = "Review cancelled."
                 return
             end
-            if mode == "monitoring" then
-                monitoringResults.show(report)
+            if mode == "monitoring_code" then
+                preview.show(report, scripts)
+                status.Text = "Script preview ready. Review and approve it in the preview window."
+            elseif mode == "monitoring" then
+                monitoringResults.show(report, scripts)
                 reopenMonitoring.Visible = true
                 status.Text = "Plan ready. See Reye Monitoring Plan."
             else
@@ -331,16 +339,34 @@ function UI.create(plugin)
             runScan(mode)
         elseif activeScan.mode ~= mode then
             requestedMode = mode
-            local host = mode == "monitoring" and monitoringContent or reviewContent
+            local host = mode ~= "scripts" and monitoringContent or reviewContent
             confirmation.Parent = host
             confirm.Parent = host
             dismiss.Parent = host
-            local name = mode == "monitoring" and "Player Monitoring" or "Script Review"
+            local name = mode ~= "scripts" and "Player Monitoring" or "Script Review"
             confirmation.Text = "AI scans use CPU/GPU resources and may slow Studio and your game. Switch to " .. name .. "? The current scan will be cancelled first."
             confirm.Text = "Switch to " .. name
             dismiss.Text = "Keep Current Scan"
             showConfirmation(true)
         end
+    end
+    generateCode = function(plan, scripts)
+        if isScanning then
+            panel.Enabled = true
+            status.Visible = true
+            status.Text = "Finish or cancel the current scan before generating a monitoring script."
+            return
+        end
+        panel.Enabled = true
+        if not monitoringContent:GetAttribute("Expanded") then
+            for _, child in ipairs(background:GetChildren()) do
+                if child:IsA("TextButton") and string.find(child.Text, "Player Monitoring", 1, true) then
+                    Dropdown.toggle(child, monitoringContent, "Player Monitoring")
+                    break
+                end
+            end
+        end
+        runScan("monitoring_code", false, {plan = plan, scripts = scripts})
     end
     scan.Activated:Connect(function()
         requestScan("scripts")
