@@ -118,10 +118,31 @@ class MonitoringTests(unittest.TestCase):
         self.assertTrue(response["suspicious"])
         self.assertEqual(len(response["sessions"][0]["reviews"]), 2)
 
+    def test_unchanged_values_are_compressed_without_losing_timing(self):
+        with patch.object(routes, "schedule_review"):
+            samples = [{"sequence": i, "timestamp": i * 2, "character_generation": 1,
+                        "health": 100, "additional": {}} for i in range(1, 5)]
+            self.payload["players"][0]["samples"] = samples
+            self.client.post("/monitoring/samples", json=self.payload)
+            self.assertEqual(MonitoringSample.query.count(), 1)
+            saved = MonitoringSample.query.first()
+            self.assertEqual(saved.timestamp, 2)
+            self.assertEqual(saved.values["unchanged_until"], {"sequence": 4, "timestamp": 8})
+            readings = routes.expand_samples([saved])
+            self.assertEqual([r["timestamp"] for r in readings], [2, 8])
+            self.client.post("/monitoring/samples", json=self.payload)
+            self.assertEqual(MonitoringSample.query.count(), 1)
+            samples.append({**samples[-1], "sequence": 5, "timestamp": 10, "health": 90})
+            self.client.post("/monitoring/samples", json=self.payload)
+            self.assertEqual(MonitoringSample.query.count(), 2)
+            samples.append({**samples[-1], "sequence": 6, "timestamp": 12, "character_generation": 2})
+            self.client.post("/monitoring/samples", json=self.payload)
+            self.assertEqual(MonitoringSample.query.count(), 3)
+
     def test_retention_and_invalid_values(self):
         with patch.object(routes, "schedule_review"):
             for start in range(1, 361, 60):
-                self.payload["players"][0]["samples"] = [{"sequence": i, "timestamp": i * 2, "character_generation": 1, "health": 100} for i in range(start, start + 60)]
+                self.payload["players"][0]["samples"] = [{"sequence": i, "timestamp": i * 2, "character_generation": 1, "health": 100 + i % 2} for i in range(start, start + 60)]
                 self.assertEqual(self.client.post("/monitoring/samples", json=self.payload).status_code, 202)
             self.assertEqual(MonitoringSample.query.count(), 300)
         self.payload["players"][0]["samples"][0]["health"] = "invalid"

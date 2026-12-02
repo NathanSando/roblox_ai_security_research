@@ -18,6 +18,23 @@ REVIEW_INTERVAL = 30
 MAX_SAMPLES = 300
 
 
+def sample_values(sample):
+    return {key: value for key, value in sample.values.items() if key != "unchanged_until"}
+
+
+def expand_samples(samples):
+    # Keep the start and end of a stationary period for correct speed calculations.
+    readings = []
+    for sample in samples:
+        reading = {"sequence": sample.sequence, "timestamp": sample.timestamp,
+                   "character_generation": sample.character_generation, "values": sample_values(sample)}
+        readings.append(reading)
+        end = sample.values.get("unchanged_until")
+        if end:
+            readings.append({**reading, **end})
+    return readings
+
+
 def validate_payload(data):
     if not isinstance(data, dict):
         raise ValueError("Expected a JSON object.")
@@ -111,18 +128,25 @@ def ingest():
                 db.session.add(player)
                 db.session.flush()
             latest = MonitoringSample.query.filter_by(player_id=player.id).order_by(MonitoringSample.sequence.desc()).first()
-            highest = latest.sequence if latest else -1
+            highest = latest.values.get("unchanged_until", {}).get("sequence", latest.sequence) if latest else -1
             previous_highest = highest
             for sample in sorted(entry["samples"], key=lambda s: s["sequence"]):
                 if sample["sequence"] <= highest:
                     continue
                 values = {key: sample[key] for key in ("position", "rotation", "health", "additional", "unavailable") if key in sample}
-                db.session.add(MonitoringSample(player_id=player.id, sequence=sample["sequence"], timestamp=sample["timestamp"], character_generation=sample["character_generation"], values=values))
+                previous_time = latest.values.get("unchanged_until", {}).get("timestamp", latest.timestamp) if latest else None
+                if (latest is not None and sample["character_generation"] == latest.character_generation
+                        and sample["sequence"] == highest + 1 and 0 < sample["timestamp"] - previous_time <= 5
+                        and values == sample_values(latest)):
+                    latest.values = {**values, "unchanged_until": {"sequence": sample["sequence"], "timestamp": sample["timestamp"]}}
+                else:
+                    latest = MonitoringSample(player_id=player.id, sequence=sample["sequence"], timestamp=sample["timestamp"], character_generation=sample["character_generation"], values=values)
+                    db.session.add(latest)
                 highest = sample["sequence"]
             db.session.flush()
             if limits and highest > previous_highest:
                 recent = MonitoringSample.query.filter_by(player_id=player.id).order_by(MonitoringSample.sequence.desc()).limit(MAX_SAMPLES).all()[::-1]
-                readings = [{"sequence": s.sequence, "timestamp": s.timestamp, "character_generation": s.character_generation, "values": s.values} for s in recent]
+                readings = expand_samples(recent)
                 events = [e for e in threshold_events(readings, limits) if e["after"] > previous_highest]
                 if events:
                     user.is_sus = True
@@ -146,7 +170,7 @@ def schedule_review(app, now):
             samples = MonitoringSample.query.filter_by(player_id=player.id).order_by(MonitoringSample.sequence.desc()).limit(15).all()[::-1]
             if len(samples) < 2 or samples[-1].sequence <= player.last_reviewed_sequence:
                 continue
-            payload = [{"sequence": s.sequence, "timestamp": s.timestamp, "character_generation": s.character_generation, "values": s.values} for s in samples]
+            payload = expand_samples(samples)
             limit_record = db.session.get(MonitoringLimits, player.session_id)
             job = {"limits": limit_record.settings if limit_record else None, "id": "activity-" + str(player.id), "mode": "activity", "session_id": player.session_id,
                    "cancelled": False, "loop": None, "task": None}

@@ -76,3 +76,13 @@ class ThresholdStorageTests(unittest.TestCase):
         self.assertEqual(MonitoringReview.query.count(),1)
         self.assertEqual(MonitoringReview.query.first().status,'threshold')
         self.assertEqual(self.client.get('/monitoring/players/123').json['sessions'][0]['limits'],LIMITS)
+
+    def test_stationary_period_does_not_dilute_speed(self):
+        self.payload.update(session_id="080bcf7c-3285-4559-8391-3a035bca99f0", limits=LIMITS)
+        self.client.post('/monitoring/start',json=self.payload)
+        readings = [sample(i, 0) for i in range(1, 11)] + [sample(11, 80), sample(12, 160)]
+        self.payload['players'][0]['samples'] = [{**s, **s['values']} for s in readings]
+        with patch.object(routes,'schedule_review'):
+            self.client.post('/monitoring/samples',json=self.payload)
+        self.assertTrue(User.query.first().is_sus)
+        self.assertEqual(MonitoringReview.query.first().evidence[0]['peak_speed'], 40)
